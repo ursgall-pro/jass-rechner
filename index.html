@@ -230,7 +230,17 @@ dialog {
 }
 dialog::backdrop { background: rgba(0, 0, 0, .55); }
 dialog h2 { font: 700 20px var(--display); margin-bottom: 6px; }
-dialog p { color: var(--muted); margin-bottom: 12px; }
+dialog p { color: var(--muted); margin-bottom: 12px; white-space: pre-line; max-height: 50vh; overflow-y: auto; }
+
+/* Kontrolle der Tischsumme */
+.kontrolle { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 14px; }
+.kontrolle.warn { border-color: var(--red); }
+.kontrolle.warn > b { color: var(--red); }
+.kontrolle.ok > b { color: var(--felt); }
+.kontrolle ul { margin: 0; padding-left: 18px; list-style: disc; }
+.kontrolle li { margin: 2px 0; }
+.zeile.pruefen { box-shadow: inset 4px 0 0 var(--red); }
+.zeile-text small .falsch { color: var(--red); font-weight: 700; text-decoration: underline; }
 dialog textarea { width: 100%; height: 170px; margin-bottom: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 14px; }
 dialog .fehler { color: var(--red); font-weight: 600; }
 
@@ -329,7 +339,7 @@ function gueltigeDaten(d) {
 }
 
 function laden() {
-  const leer = { aktiv: neuerAbend(), archiv: [], tab: 'erfassen', entwurf: null };
+  const leer = { aktiv: neuerAbend(), archiv: [], tab: 'erfassen', entwurf: null, tischsumme: 1256 };
   try {
     const roh = localStorage.getItem(KEY);
     if (roh) {
@@ -344,6 +354,7 @@ function laden() {
 }
 
 const state = laden();
+if (!Number.isFinite(state.tischsumme) || state.tischsumme < 0) state.tischsumme = 1256;
 if (!state.aktiv.eintraege.length && !state.aktiv.datumGesetzt) state.aktiv.datum = heute();
 let editId = null;
 
@@ -654,7 +665,98 @@ function abendText(a) {
   return `${abendName(a)}, ${datumText(a.datum)}\n\n${zeilen.join('\n')}`;
 }
 
+/* Kontrolle wie auf dem Standblatt: Partner haben in jeder Passe gleich viele Punkte,
+   und die beiden Paare eines Tisches ergeben zusammen die Tischsumme. */
+function kontrolle(eintraege) {
+  const soll = state.tischsumme;
+  const meldungen = [];
+  const betroffen = new Map();
+  if (!soll || eintraege.length < 4) return { meldungen, betroffen };
+  for (let p = 0; p < PASSEN; p++) {
+    const gruppen = new Map();
+    eintraege.forEach((s) => {
+      const w = s.passen[p];
+      if (!gruppen.has(w)) gruppen.set(w, []);
+      gruppen.get(w).push(s);
+    });
+    const offen = [];
+    gruppen.forEach((liste, w) => {
+      const gegen = soll - w;
+      const nGegen = w === gegen ? liste.length : (gruppen.get(gegen) || []).length;
+      const partnerFehlt = liste.length % 2 === 1;
+      const gegnerFehlt = w === gegen ? liste.length % 4 !== 0 : nGegen !== liste.length;
+      if (!partnerFehlt && !gegnerFehlt) return;
+      liste.forEach((s) => {
+        if (!betroffen.has(s.id)) betroffen.set(s.id, new Set());
+        betroffen.get(s.id).add(p);
+      });
+      offen.push({ w, liste, gegen, nGegen, partnerFehlt, gegnerFehlt });
+    });
+    offen.sort((x, y) => x.w - y.w).forEach((o) => {
+      const teile = [];
+      if (o.partnerFehlt) teile.push('kein Partner mit gleich vielen Punkten');
+      if (o.gegnerFehlt && o.nGegen === 0) {
+        // naheliegender Tippfehler: zwei Paare ohne Gegner, die fast die Tischsumme ergeben
+        const nahe = offen.find((x) => x !== o && x.nGegen === 0 && Math.abs(x.w + o.w - soll) <= 30);
+        if (nahe && nahe.w < o.w) return; // schon beim anderen Paar gemeldet
+        teile.push(nahe
+          ? `gegen ${namenListe(nahe.liste)} mit ${fmt(nahe.w)} ergibt das ${fmt(o.w + nahe.w)} statt ${fmt(soll)}`
+          : `keine Gegner mit ${fmt(o.gegen)}`);
+      } else if (o.gegnerFehlt) {
+        // vollständiges Paar, dessen Gegner unvollständig ist: wird beim Gegner gemeldet
+        if (!o.partnerFehlt && offen.some((x) => x.w === o.gegen && x.partnerFehlt)) return;
+        teile.push(`${o.liste.length}× ${fmt(o.w)}, aber ${o.nGegen}× ${fmt(o.gegen)} als Gegner`);
+      }
+      meldungen.push(`Passe ${p + 1}, ${fmt(o.w)} bei ${namenListe(o.liste)}: ${teile.join('; ')}`);
+    });
+  }
+  if (eintraege.length % 4) meldungen.push(`${eintraege.length} Spieler: nicht durch 4 teilbar, ein Tisch ist unvollständig.`);
+  return { meldungen, betroffen };
+}
+
+function nachKontrolle(was, weiter) {
+  const { meldungen } = kontrolle(state.aktiv.eintraege);
+  if (!meldungen.length) { weiter(); return; }
+  dialog({
+    titel: 'Bitte zuerst prüfen',
+    text: `Die Kontrolle hat ${meldungen.length === 1 ? 'eine Unstimmigkeit' : `${meldungen.length} Unstimmigkeiten`} gefunden:\n\n${meldungen.map((m) => `• ${m}`).join('\n')}\n\nTippe in der Rangliste auf einen Namen, um die Punkte zu korrigieren.`,
+    aktionen: [
+      { label: `Trotzdem ${was}`, fn: () => { weiter(); } },
+      { label: 'Zurück zur Rangliste', art: 'haupt', fn: () => { zeigeTab('rangliste'); } },
+    ],
+  });
+}
+
+function tischsummeAendern() {
+  dialog({
+    titel: 'Tischsumme',
+    text: 'Punkte, die beide Paare eines Tisches pro Passe zusammen machen, zum Beispiel 1256 bei 8 Spielen à 157. Mit 0 schaltest du die Kontrolle aus.',
+    feld: { wert: String(state.tischsumme) },
+    aktionen: [
+      { label: 'Abbrechen' },
+      { label: 'Speichern', art: 'haupt', fn: (wert) => {
+        const zahl = parseInt(String(wert).replace(/[^0-9]/g, ''), 10);
+        if (!Number.isFinite(zahl)) {
+          const p = $('sheet').querySelector('p');
+          p.textContent = 'Bitte eine Zahl eingeben, zum Beispiel 1256, oder 0 zum Ausschalten.';
+          p.className = 'fehler';
+          return false;
+        }
+        state.tischsumme = zahl;
+        sichern();
+        allesZeichnen();
+        melden(zahl ? `Kontrolle mit Tischsumme ${fmt(zahl)}` : 'Kontrolle ausgeschaltet', false);
+      } },
+    ],
+  });
+}
+
 function abschliessen() {
+  // Der Dialog darf erst nach dem Schliessen des Kontroll-Dialogs aufgehen
+  nachKontrolle('abschliessen', () => setTimeout(abschliessenFragen, 0));
+}
+
+function abschliessenFragen() {
   const a = state.aktiv;
   dialog({
     titel: 'Abend abschliessen?',
@@ -762,6 +864,13 @@ function zeichneRangliste() {
   const schnitt = Math.round(a.eintraege.reduce((acc, s) => acc + s.summe, 0) / a.eintraege.length);
   const beste = Math.max(...a.eintraege.flatMap((s) => s.passen));
   const besteVon = a.eintraege.filter((s) => s.passen.includes(beste));
+  const k = kontrolle(a.eintraege);
+  const fussKontrolle = `<div class="teilnehmer-kopf"><span class="hint">${state.tischsumme ? `Tischsumme ${fmt(state.tischsumme)} pro Passe` : 'Kontrolle ausgeschaltet'}</span><button type="button" class="textbtn klein" id="btnTischsumme">${state.tischsumme ? 'ändern' : 'einschalten'}</button></div>`;
+  let kontrollBox = '';
+  if (!state.tischsumme) kontrollBox = `<div class="kontrolle">${fussKontrolle}</div>`;
+  else if (k.meldungen.length) kontrollBox = `<div class="kontrolle warn"><b>Kontrolle: ${k.meldungen.length === 1 ? '1 Unstimmigkeit' : `${k.meldungen.length} Unstimmigkeiten`}</b>
+      <ul>${k.meldungen.map((m) => `<li>${e(m)}</li>`).join('')}</ul>${fussKontrolle}</div>`;
+  else if (a.eintraege.length >= 4) kontrollBox = `<div class="kontrolle ok"><b>Kontrolle stimmt</b><span>In allen Passen haben die Partner gleich viele Punkte und jeder Tisch ergibt ${fmt(state.tischsumme)}.</span>${fussKontrolle}</div>`;
   box.innerHTML = `
     <div class="titel"><h2>Rangliste</h2><span class="hint">${a.eintraege.length} Spieler</span></div>
     ${a.eintraege.length >= 2 ? `<div class="sieger"><span class="label" style="color:inherit">${erster.length > 1 ? 'Punktgleich vorne' : 'Tagessieger'}</span>
@@ -771,23 +880,28 @@ function zeichneRangliste() {
         <div><b>${fmt(beste)}</b><small>Beste Passe: ${e(namenListe(besteVon))}</small></div>
         <div><b>${fmt(erster[0].summe - r[r.length - 1].summe)}</b><small>Abstand Erster zu Letztem</small></div>
       </div>` : ''}
-    <ol class="liste">${r.map((s) => `
-      <li class="zeile">
+    ${kontrollBox}
+    <ol class="liste">${r.map((s) => {
+      const falsch = k.betroffen.get(s.id);
+      return `
+      <li class="zeile${falsch ? ' pruefen' : ''}">
         <span class="rang ${s.rang === 1 ? 'r1' : ''}">${s.rang}</span>
-        <button type="button" class="zeile-text" data-edit="${s.id}" aria-label="${e(s.name)} bearbeiten">
-          <b>${e(s.name)}</b><small>${s.passen.map(fmt).join(' · ')}</small>
+        <button type="button" class="zeile-text" data-edit="${s.id}" aria-label="${e(s.name)} bearbeiten${falsch ? ', Punkte prüfen' : ''}">
+          <b>${e(s.name)}</b><small>${s.passen.map((w, i) => (falsch && falsch.has(i) ? `<span class="falsch">${fmt(w)}</span>` : fmt(w))).join(' · ')}</small>
         </button>
         <span class="zeile-total"><b>${fmt(s.summe)}</b>${s.rang > 1 ? `<small>−${fmt(erster[0].summe - s.summe)}</small>` : ''}</span>
         <button type="button" class="weg" data-del="${s.id}" aria-label="${e(s.name)} löschen">${ICON_WEG}</button>
-      </li>`).join('')}</ol>
+      </li>`;
+    }).join('')}</ol>
     <p class="hint">Tippe auf einen Namen, um den Eintrag zu ändern.</p>
     <div class="knoepfe gleich">
       <button type="button" class="btn" id="btnKopieren">Rangliste kopieren</button>
       <button type="button" class="btn haupt" id="btnAbschliessen">Abend abschliessen</button>
     </div>
     <button type="button" class="textbtn" id="btnAlleLoeschen">Alle Einträge löschen</button>`;
-  $('btnKopieren').addEventListener('click', () => kopieren(abendText(a), 'Rangliste kopiert'));
+  $('btnKopieren').addEventListener('click', () => nachKontrolle('kopieren', () => kopieren(abendText(a), 'Rangliste kopiert')));
   $('btnAbschliessen').addEventListener('click', abschliessen);
+  if ($('btnTischsumme')) $('btnTischsumme').addEventListener('click', tischsummeAendern);
   $('btnAlleLoeschen').addEventListener('click', alleLoeschen);
 }
 
