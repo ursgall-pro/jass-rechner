@@ -240,6 +240,7 @@ dialog p { color: var(--muted); margin-bottom: 12px; white-space: pre-line; max-
 .kontrolle ul { margin: 0; padding-left: 18px; list-style: disc; }
 .kontrolle li { margin: 2px 0; }
 .zeile.pruefen { box-shadow: inset 4px 0 0 var(--red); }
+.blatt-nr { display: inline-block; min-width: 24px; margin-right: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 12px; font-weight: 600; text-align: center; vertical-align: 2px; }
 .zeile-text small .falsch { color: var(--red); font-weight: 700; text-decoration: underline; }
 dialog textarea { width: 100%; height: 170px; margin-bottom: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 14px; }
 dialog .fehler { color: var(--red); font-weight: 600; }
@@ -275,6 +276,10 @@ dialog .fehler { color: var(--red); font-weight: 600; }
     </div>
     <form class="blatt" id="formular" autocomplete="off">
       <div class="feld">
+        <label class="label" for="blattNr">Standblatt-Nr.</label>
+        <input id="blattNr" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="z.B. 7 (optional)" enterkeyhint="next">
+      </div>
+      <div class="feld">
         <label class="label" for="spielerName">Spielername</label>
         <input id="spielerName" type="text" maxlength="40" list="namen" placeholder="z.B. Hans (optional)" enterkeyhint="next">
         <datalist id="namen"></datalist>
@@ -286,6 +291,7 @@ dialog .fehler { color: var(--red); font-weight: 600; }
         <output id="summe" for="passen">0</output>
       </div>
     </form>
+    <div id="doppeltBlatt" class="notiz" hidden></div>
     <div id="doppelt" class="notiz" hidden></div>
     <div class="knoepfe">
       <button id="btnReset" class="btn" type="button">Leeren</button>
@@ -328,7 +334,8 @@ const neuerAbend = () => ({ id: neueId(), name: '', datum: heute(), eintraege: [
 
 function gueltigerEintrag(s) {
   return s && typeof s.name === 'string' && Array.isArray(s.passen) && s.passen.length === PASSEN &&
-    s.passen.every((p) => Number.isFinite(p) && p >= 0);
+    s.passen.every((p) => Number.isFinite(p) && p >= 0) &&
+    (s.blatt === undefined || s.blatt === null || Number.isInteger(s.blatt));
 }
 function gueltigerAbend(a) {
   return a && typeof a.datum === 'string' && Array.isArray(a.eintraege) && a.eintraege.every(gueltigerEintrag) &&
@@ -451,6 +458,14 @@ passeInputs.forEach((el, i) => {
     else el.blur();
   });
 });
+const blattEl = $('blattNr');
+blattEl.addEventListener('input', () => {
+  blattEl.value = blattEl.value.replace(/[^0-9]/g, '');
+  formularAktualisieren();
+});
+blattEl.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); nameEl.focus(); }
+});
 nameEl.addEventListener('input', formularAktualisieren);
 nameEl.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { ev.preventDefault(); passeInputs[0].focus(); }
@@ -487,7 +502,12 @@ function formularAktualisieren() {
   $('doppelt').hidden = !gleich;
   if (gleich) $('doppelt').textContent = `${gleich.name} steht schon mit ${fmt(gleich.summe)} Punkten in der Rangliste. Tippe dort auf den Namen, um den Eintrag zu ändern.`;
 
-  state.entwurf = editId ? null : { name: nameEl.value, passen: passeInputs.map((el) => el.value) };
+  const nr = parseInt(blattEl.value, 10);
+  const gleichesBlatt = nr && state.aktiv.eintraege.find((s) => s.id !== editId && s.blatt === nr);
+  $('doppeltBlatt').hidden = !gleichesBlatt;
+  if (gleichesBlatt) $('doppeltBlatt').textContent = `Standblatt ${nr} ist schon bei ${gleichesBlatt.name} erfasst.`;
+
+  state.entwurf = editId ? null : { blatt: blattEl.value, name: nameEl.value, passen: passeInputs.map((el) => el.value) };
   sichern();
   zeichneTeilnehmer();
 }
@@ -595,6 +615,7 @@ $('teilnehmerChips').addEventListener('click', (ev) => {
 
 function formularLeeren() {
   editId = null;
+  blattEl.value = '';
   nameEl.value = '';
   passeInputs.forEach((el) => { el.value = ''; });
   $('editHinweis').hidden = true;
@@ -615,15 +636,23 @@ function speichern() {
   const passen = passeInputs.map((el) => parseInt(el.value, 10) || 0);
   const summe = passen.reduce((a, b) => a + b, 0);
   const name = nameEl.value.trim() || (editId ? state.aktiv.eintraege.find((s) => s.id === editId).name : freierName());
+  const blatt = parseInt(blattEl.value, 10) || null;
   let id = editId;
   if (editId) {
-    Object.assign(state.aktiv.eintraege.find((s) => s.id === editId), { name, passen, summe });
+    Object.assign(state.aktiv.eintraege.find((s) => s.id === editId), { name, passen, summe, blatt });
   } else {
     id = neueId();
-    state.aktiv.eintraege.push({ id, name, passen, summe });
+    state.aktiv.eintraege.push({ id, name, passen, summe, blatt });
   }
   const r = rangieren(state.aktiv.eintraege);
   formularLeeren();
+  if (blatt) {
+    // nächste freie Nummer vorschlagen
+    let n = blatt + 1;
+    while (state.aktiv.eintraege.some((s) => s.blatt === n)) n++;
+    blattEl.value = n;
+    formularAktualisieren();
+  }
   sichern();
   allesZeichnen();
   melden(`${name}: ${fmt(summe)} Punkte, Rang ${r.find((s) => s.id === id).rang} von ${r.length}`);
@@ -634,6 +663,7 @@ function bearbeiten(id) {
   const s = state.aktiv.eintraege.find((x) => x.id === id);
   if (!s) return;
   editId = id;
+  blattEl.value = s.blatt || '';
   nameEl.value = s.name;
   passeInputs.forEach((el, i) => { el.value = s.passen[i]; });
   $('editHinweis').hidden = false;
@@ -667,9 +697,30 @@ function abendText(a) {
 
 /* Kontrolle wie auf dem Standblatt: Partner haben in jeder Passe gleich viele Punkte,
    und die beiden Paare eines Tisches ergeben zusammen die Tischsumme. */
+const mitBlatt = (s) => ({ name: s.blatt ? `${s.name} (Bl. ${s.blatt})` : s.name });
+
+/* Standblatt-Nummern: doppelte, fehlende und Einträge ohne Nummer */
+function blattMeldungen(eintraege) {
+  const nachNummer = new Map();
+  eintraege.forEach((s) => {
+    if (s.blatt) nachNummer.set(s.blatt, [...(nachNummer.get(s.blatt) || []), s]);
+  });
+  if (!nachNummer.size) return [];
+  const m = [];
+  nachNummer.forEach((liste, nr) => {
+    if (liste.length > 1) m.push(`Standblatt ${nr} ist ${liste.length}× erfasst: ${namenListe(liste)}`);
+  });
+  const fehlen = [];
+  for (let n = 1; n <= Math.max(...nachNummer.keys()); n++) if (!nachNummer.has(n)) fehlen.push(n);
+  if (fehlen.length) m.push(`${fehlen.length === 1 ? 'Standblatt' : 'Standblätter'} ${fehlen.join(', ')} noch nicht erfasst`);
+  const ohne = eintraege.filter((s) => !s.blatt);
+  if (ohne.length) m.push(`Ohne Standblatt-Nr.: ${namenListe(ohne)}`);
+  return m;
+}
+
 function kontrolle(eintraege) {
   const soll = state.tischsumme;
-  const meldungen = [];
+  const meldungen = blattMeldungen(eintraege);
   const betroffen = new Map();
   if (!soll || eintraege.length < 4) return { meldungen, betroffen };
   for (let p = 0; p < PASSEN; p++) {
@@ -700,14 +751,14 @@ function kontrolle(eintraege) {
         const nahe = offen.find((x) => x !== o && x.nGegen === 0 && Math.abs(x.w + o.w - soll) <= 30);
         if (nahe && nahe.w < o.w) return; // schon beim anderen Paar gemeldet
         teile.push(nahe
-          ? `gegen ${namenListe(nahe.liste)} mit ${fmt(nahe.w)} ergibt das ${fmt(o.w + nahe.w)} statt ${fmt(soll)}`
+          ? `gegen ${namenListe(nahe.liste.map(mitBlatt))} mit ${fmt(nahe.w)} ergibt das ${fmt(o.w + nahe.w)} statt ${fmt(soll)}`
           : `keine Gegner mit ${fmt(o.gegen)}`);
       } else if (o.gegnerFehlt) {
         // vollständiges Paar, dessen Gegner unvollständig ist: wird beim Gegner gemeldet
         if (!o.partnerFehlt && offen.some((x) => x.w === o.gegen && x.partnerFehlt)) return;
         teile.push(`${o.liste.length}× ${fmt(o.w)}, aber ${o.nGegen}× ${fmt(o.gegen)} als Gegner`);
       }
-      meldungen.push(`Passe ${p + 1}, ${fmt(o.w)} bei ${namenListe(o.liste)}: ${teile.join('; ')}`);
+      meldungen.push(`Passe ${p + 1}, ${fmt(o.w)} bei ${namenListe(o.liste.map(mitBlatt))}: ${teile.join('; ')}`);
     });
   }
   if (eintraege.length % 4) meldungen.push(`${eintraege.length} Spieler: nicht durch 4 teilbar, ein Tisch ist unvollständig.`);
@@ -867,9 +918,9 @@ function zeichneRangliste() {
   const k = kontrolle(a.eintraege);
   const fussKontrolle = `<div class="teilnehmer-kopf"><span class="hint">${state.tischsumme ? `Tischsumme ${fmt(state.tischsumme)} pro Passe` : 'Kontrolle ausgeschaltet'}</span><button type="button" class="textbtn klein" id="btnTischsumme">${state.tischsumme ? 'ändern' : 'einschalten'}</button></div>`;
   let kontrollBox = '';
-  if (!state.tischsumme) kontrollBox = `<div class="kontrolle">${fussKontrolle}</div>`;
-  else if (k.meldungen.length) kontrollBox = `<div class="kontrolle warn"><b>Kontrolle: ${k.meldungen.length === 1 ? '1 Unstimmigkeit' : `${k.meldungen.length} Unstimmigkeiten`}</b>
+  if (k.meldungen.length) kontrollBox = `<div class="kontrolle warn"><b>Kontrolle: ${k.meldungen.length === 1 ? '1 Unstimmigkeit' : `${k.meldungen.length} Unstimmigkeiten`}</b>
       <ul>${k.meldungen.map((m) => `<li>${e(m)}</li>`).join('')}</ul>${fussKontrolle}</div>`;
+  else if (!state.tischsumme) kontrollBox = `<div class="kontrolle">${fussKontrolle}</div>`;
   else if (a.eintraege.length >= 4) kontrollBox = `<div class="kontrolle ok"><b>Kontrolle stimmt</b><span>In allen Passen haben die Partner gleich viele Punkte und jeder Tisch ergibt ${fmt(state.tischsumme)}.</span>${fussKontrolle}</div>`;
   else kontrollBox = `<div class="kontrolle"><b>Kontrolle</b><span>Sie startet, sobald ein ganzer Tisch mit 4 Spielern erfasst ist.</span>${fussKontrolle}</div>`;
   box.innerHTML = `
@@ -888,7 +939,7 @@ function zeichneRangliste() {
       <li class="zeile${falsch ? ' pruefen' : ''}">
         <span class="rang ${s.rang === 1 ? 'r1' : ''}">${s.rang}</span>
         <button type="button" class="zeile-text" data-edit="${s.id}" aria-label="${e(s.name)} bearbeiten${falsch ? ', Punkte prüfen' : ''}">
-          <b>${e(s.name)}</b><small>${s.passen.map((w, i) => (falsch && falsch.has(i) ? `<span class="falsch">${fmt(w)}</span>` : fmt(w))).join(' · ')}</small>
+          <b>${s.blatt ? `<span class="blatt-nr">${s.blatt}</span>` : ''}${e(s.name)}</b><small>${s.passen.map((w, i) => (falsch && falsch.has(i) ? `<span class="falsch">${fmt(w)}</span>` : fmt(w))).join(' · ')}</small>
         </button>
         <span class="zeile-total"><b>${fmt(s.summe)}</b>${s.rang > 1 ? `<small>−${fmt(erster[0].summe - s.summe)}</small>` : ''}</span>
         <button type="button" class="weg" data-del="${s.id}" aria-label="${e(s.name)} löschen">${ICON_WEG}</button>
@@ -1007,6 +1058,7 @@ document.querySelector('.app').addEventListener('click', (ev) => {
 
 /* ---------- Start ---------- */
 if (state.entwurf) {
+  blattEl.value = state.entwurf.blatt || '';
   nameEl.value = state.entwurf.name || '';
   passeInputs.forEach((el, i) => { el.value = (state.entwurf.passen && state.entwurf.passen[i]) || ''; });
 }
