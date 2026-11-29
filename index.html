@@ -871,6 +871,7 @@ function zeichneRangliste() {
   else if (k.meldungen.length) kontrollBox = `<div class="kontrolle warn"><b>Kontrolle: ${k.meldungen.length === 1 ? '1 Unstimmigkeit' : `${k.meldungen.length} Unstimmigkeiten`}</b>
       <ul>${k.meldungen.map((m) => `<li>${e(m)}</li>`).join('')}</ul>${fussKontrolle}</div>`;
   else if (a.eintraege.length >= 4) kontrollBox = `<div class="kontrolle ok"><b>Kontrolle stimmt</b><span>In allen Passen haben die Partner gleich viele Punkte und jeder Tisch ergibt ${fmt(state.tischsumme)}.</span>${fussKontrolle}</div>`;
+  else kontrollBox = `<div class="kontrolle"><b>Kontrolle</b><span>Sie startet, sobald ein ganzer Tisch mit 4 Spielern erfasst ist.</span>${fussKontrolle}</div>`;
   box.innerHTML = `
     <div class="titel"><h2>Rangliste</h2><span class="hint">${a.eintraege.length} Spieler</span></div>
     ${a.eintraege.length >= 2 ? `<div class="sieger"><span class="label" style="color:inherit">${erster.length > 1 ? 'Punktgleich vorne' : 'Tagessieger'}</span>
