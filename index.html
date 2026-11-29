@@ -691,7 +691,8 @@ function loeschen(id) {
 }
 
 function abendText(a) {
-  const zeilen = rangieren(a.eintraege).map((s) => `${s.rang}. ${s.name}: ${fmt(s.summe)} (${s.passen.map(fmt).join(' / ')})`);
+  const zeilen = rangieren(a.eintraege).map((s) =>
+    `${s.rang}. ${s.name}${s.blatt ? ` (Bl. ${s.blatt})` : ''}: ${fmt(s.summe)} (${s.passen.map(fmt).join(' / ')})`);
   return `${abendName(a)}, ${datumText(a.datum)}\n\n${zeilen.join('\n')}`;
 }
 
@@ -984,7 +985,7 @@ function zeichneAbende() {
       return `<details class="abend">
         <summary><b>${e(abendName(a))}</b><small>${datumText(a.datum)} · ${a.eintraege.length} Spieler${erster.length ? ` · Sieg: ${e(namenListe(erster))}` : ''}</small></summary>
         <div class="abend-inhalt">
-          <ol class="abend-liste">${rangieren(a.eintraege).map((s) => `<li><span>${s.rang}.</span><span>${e(s.name)}</span><b>${fmt(s.summe)}</b></li>`).join('')}</ol>
+          <ol class="abend-liste">${rangieren(a.eintraege).map((s) => `<li><span>${s.rang}.</span><span>${s.blatt ? `<span class="blatt-nr">${s.blatt}</span>` : ''}${e(s.name)}</span><b>${fmt(s.summe)}</b></li>`).join('')}</ol>
           <div class="drei">
             <button type="button" class="btn" data-copy="${a.id}">Kopieren</button>
             <button type="button" class="btn" data-open="${a.id}">Öffnen</button>
